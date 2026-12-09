@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS sales (
   id INT AUTO_INCREMENT PRIMARY KEY,
   sale_time DATETIME NOT NULL,
   cashier VARCHAR(100) NOT NULL,
+  cashier_id INT NULL,
   customer VARCHAR(100) NOT NULL DEFAULT '',
   method VARCHAR(20) NOT NULL,
   subtotal DECIMAL(10,2) NOT NULL,
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS sales (
   total DECIMAL(10,2) NOT NULL,
   payment DECIMAL(10,2) NOT NULL,
   change_amt DECIMAL(10,2) NOT NULL,
-  INDEX idx_sale_time (sale_time)
+  INDEX idx_sale_time (sale_time),
+  INDEX idx_sales_cashier_time (cashier_id, sale_time)
 );
 
 CREATE TABLE IF NOT EXISTS sale_items (

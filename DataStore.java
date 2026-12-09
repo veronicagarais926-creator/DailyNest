@@ -3,6 +3,8 @@ package dailynest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.SecretKeyFactory;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -87,6 +89,7 @@ public final class DataStore {
                     + "id INT AUTO_INCREMENT PRIMARY KEY,"
                     + "sale_time DATETIME NOT NULL,"
                     + "cashier VARCHAR(100) NOT NULL,"
+                    + "cashier_id INT NULL,"
                     + "customer VARCHAR(100) NOT NULL DEFAULT '',"
                     + "method VARCHAR(20) NOT NULL,"
                     + "subtotal DECIMAL(10,2) NOT NULL,"
@@ -105,6 +108,22 @@ public final class DataStore {
                     + "unit_price DECIMAL(10,2) NOT NULL,"
                     + "qty INT NOT NULL,"
                     + "FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE)");
+            boolean hasCashierId;
+            try (ResultSet cols = st.executeQuery("SHOW COLUMNS FROM sales LIKE 'cashier_id'")) {
+                hasCashierId = cols.next();
+            }
+            if (!hasCashierId) {
+                st.execute("ALTER TABLE sales ADD COLUMN cashier_id INT NULL AFTER cashier");
+                // Backfill legacy sales only once, and only when a full name maps to one account.
+                st.executeUpdate("UPDATE sales s JOIN "
+                        + "(SELECT full_name, MIN(id) AS id FROM users GROUP BY full_name HAVING COUNT(*) = 1) u "
+                        + "ON u.full_name = s.cashier SET s.cashier_id = u.id WHERE s.cashier_id IS NULL");
+            }
+            boolean hasCashierIndex;
+            try (ResultSet indexes = st.executeQuery("SHOW INDEX FROM sales WHERE Key_name = 'idx_sales_cashier_time'")) {
+                hasCashierIndex = indexes.next();
+            }
+            if (!hasCashierIndex) st.execute("CREATE INDEX idx_sales_cashier_time ON sales(cashier_id, sale_time)");
         } catch (SQLException e) {
             throw dbError(e);
         }
@@ -112,17 +131,34 @@ public final class DataStore {
 
     // ------------------------------------------------------------------ security
 
+    private static final int PBKDF2_ITERATIONS = 210_000;
+    private static final int PBKDF2_BITS = 256;
+
     private static String hash(String salt, String password) {
         try {
+            PBEKeySpec spec = new PBEKeySpec(password.toCharArray(),
+                    Base64.getDecoder().decode(salt), PBKDF2_ITERATIONS, PBKDF2_BITS);
+            byte[] derived = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(spec).getEncoded();
+            spec.clearPassword();
+            return "pbkdf2$" + PBKDF2_ITERATIONS + "$" + Base64.getEncoder().encodeToString(derived);
+        } catch (Exception e) {
+            throw new IllegalStateException("Unable to hash password securely.", e);
+        }
+    }
+
+    private static String legacyHash(String salt, String password) {
+        try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            return Base64.getEncoder().encodeToString(md.digest((salt + password).getBytes(StandardCharsets.UTF_8)));
+            return Base64.getEncoder().encodeToString(
+                    md.digest((salt + password).getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
 
     private static String newSalt() {
-        byte[] b = new byte[12];
+        byte[] b = new byte[16];
         new SecureRandom().nextBytes(b);
         return Base64.getEncoder().encodeToString(b);
     }
@@ -153,8 +189,65 @@ public final class DataStore {
         }
     }
 
-    public boolean verify(User u, String password) {
-        return u != null && u.hash.equals(hash(u.salt, password));
+    public synchronized boolean verify(User u, String password) {
+        if (u == null || password == null || u.hash == null || u.salt == null) return false;
+        try {
+            if (u.hash.startsWith("pbkdf2$")) {
+                String[] parts = u.hash.split("\\$", 3);
+                if (parts.length != 3) return false;
+                int iterations = Integer.parseInt(parts[1]);
+                if (iterations < 100_000 || iterations > 1_000_000) return false;
+                PBEKeySpec spec = new PBEKeySpec(password.toCharArray(),
+                        Base64.getDecoder().decode(u.salt), iterations, PBKDF2_BITS);
+                byte[] candidate = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                        .generateSecret(spec).getEncoded();
+                spec.clearPassword();
+                return MessageDigest.isEqual(candidate, Base64.getDecoder().decode(parts[2]));
+            }
+
+            // Legacy SHA-256 accounts are upgraded automatically after successful login.
+            boolean valid = MessageDigest.isEqual(
+                    u.hash.getBytes(StandardCharsets.UTF_8),
+                    legacyHash(u.salt, password).getBytes(StandardCharsets.UTF_8));
+            if (valid) {
+                String salt = newSalt();
+                String upgraded = hash(salt, password);
+                update("UPDATE users SET salt = ?, hash = ? WHERE id = ?", salt, upgraded, u.id);
+                u.salt = salt;
+                u.hash = upgraded;
+            }
+            return valid;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void requireAdmin(User actor) {
+        if (actor == null || !actor.isAdmin())
+            throw new SecurityException("Administrator access is required for this operation.");
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(
+                "SELECT role, active FROM users WHERE id = ?")) {
+            ps.setInt(1, actor.id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next() || !User.ADMIN.equals(rs.getString("role")) || !rs.getBoolean("active"))
+                    throw new SecurityException("Your administrator account is no longer active.");
+            }
+        } catch (SQLException e) {
+            throw dbError(e);
+        }
+    }
+
+    private void requireActiveCashier(Connection c, User actor) throws SQLException {
+        if (actor == null || !User.CASHIER.equals(actor.role))
+            throw new SecurityException("An authenticated cashier account is required.");
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT role, active FROM users WHERE id = ? FOR UPDATE")) {
+            ps.setInt(1, actor.id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next() || !User.CASHIER.equals(rs.getString("role")) || !rs.getBoolean("active"))
+                    throw new SecurityException("This cashier account is no longer active.");
+            }
+        }
     }
 
     public synchronized List<User> users() {
@@ -168,11 +261,14 @@ public final class DataStore {
         return out;
     }
 
-    public synchronized User addUser(String username, String fullName, String role, String password) {
+    public synchronized User addUser(User actor, String username, String fullName, String role, String password) {
+        requireAdmin(actor);
         username = username == null ? "" : username.trim();
         if (username.isEmpty()) throw new IllegalArgumentException("Username is required.");
         if (username.contains(" ")) throw new IllegalArgumentException("Username cannot contain spaces.");
         if (fullName == null || fullName.isBlank()) throw new IllegalArgumentException("Full name is required.");
+        if (!User.ADMIN.equals(role) && !User.CASHIER.equals(role))
+            throw new IllegalArgumentException("Select a valid account role.");
         if (findUser(username) != null) throw new IllegalArgumentException("That username is already taken.");
         checkPassword(password);
         String salt = newSalt();
@@ -190,20 +286,23 @@ public final class DataStore {
         return findUser(username);
     }
 
-    public synchronized void resetPassword(int userId, String password) {
+    public synchronized void resetPassword(User actor, int userId, String password) {
+        requireAdmin(actor);
         checkPassword(password);
         String salt = newSalt();
         update("UPDATE users SET salt = ?, hash = ? WHERE id = ?", salt, hash(salt, password), userId);
     }
 
-    public synchronized void setActive(int userId, boolean active) {
+    public synchronized void setActive(User actor, int userId, boolean active) {
+        requireAdmin(actor);
         User u = userById(userId);
         if (!active && u.isAdmin() && u.active && activeAdmins() <= 1)
             throw new IllegalArgumentException("You cannot disable the last active administrator.");
         update("UPDATE users SET active = ? WHERE id = ?", active ? 1 : 0, userId);
     }
 
-    public synchronized void deleteUser(int userId) {
+    public synchronized void deleteUser(User actor, int userId) {
+        requireAdmin(actor);
         User u = userById(userId);
         if (u.isAdmin() && u.active && activeAdmins() <= 1)
             throw new IllegalArgumentException("You cannot delete the last active administrator.");
@@ -258,7 +357,8 @@ public final class DataStore {
         return out;
     }
 
-    public synchronized Product addProduct(String code, String name, String category, double price, int stock) {
+    public synchronized Product addProduct(User actor, String code, String name, String category, double price, int stock) {
+        requireAdmin(actor);
         validateProduct(-1, code, name, price, stock);
         update("INSERT INTO products (code, name, category, price, stock) VALUES (?,?,?,?,?)",
                 code.trim(), name.trim(), cat(category), round(price), stock);
@@ -266,18 +366,21 @@ public final class DataStore {
         return null;
     }
 
-    public synchronized void updateProduct(int id, String code, String name, String category, double price, int stock) {
+    public synchronized void updateProduct(User actor, int id, String code, String name, String category, double price, int stock) {
+        requireAdmin(actor);
         validateProduct(id, code, name, price, stock);
         update("UPDATE products SET code=?, name=?, category=?, price=?, stock=? WHERE id=?",
                 code.trim(), name.trim(), cat(category), round(price), stock, id);
     }
 
-    public synchronized void restock(int id, int qty) {
+    public synchronized void restock(User actor, int id, int qty) {
+        requireAdmin(actor);
         if (qty <= 0) throw new IllegalArgumentException("Quantity must be greater than zero.");
         update("UPDATE products SET stock = stock + ? WHERE id = ?", qty, id);
     }
 
-    public synchronized void deleteProduct(int id) {
+    public synchronized void deleteProduct(User actor, int id) {
+        requireAdmin(actor);
         update("DELETE FROM products WHERE id = ?", id);
     }
 
@@ -288,7 +391,8 @@ public final class DataStore {
     private void validateProduct(int id, String code, String name, double price, int stock) {
         if (code == null || code.isBlank()) throw new IllegalArgumentException("Product code is required.");
         if (name == null || name.isBlank()) throw new IllegalArgumentException("Product name is required.");
-        if (price < 0) throw new IllegalArgumentException("Price cannot be negative.");
+        if (!Double.isFinite(price) || price < 0 || price > 99_999_999.99)
+            throw new IllegalArgumentException("Price must be between 0 and 99,999,999.99.");
         if (stock < 0) throw new IllegalArgumentException("Quantity cannot be negative.");
         for (Product p : products())
             if (p.id != id && p.code.equalsIgnoreCase(code.trim()))
@@ -304,33 +408,52 @@ public final class DataStore {
     public synchronized Sale checkout(User cashier, String customer, List<SaleItem> cart, String discountLabel,
                                       double discountPct, String method, double payment) {
         if (cart == null || cart.isEmpty()) throw new IllegalArgumentException("The cart is empty.");
-        if (discountPct < 0 || discountPct > 100) throw new IllegalArgumentException("Discount must be between 0 and 100%.");
+        if (!Double.isFinite(discountPct) || discountPct < 0 || discountPct > 100)
+            throw new IllegalArgumentException("Discount must be a valid value between 0 and 100%.");
+        if (!Double.isFinite(payment) || payment < 0 || payment > 99_999_999.99)
+            throw new IllegalArgumentException("Payment must be between 0 and 99,999,999.99.");
+        if (method == null || !List.of("Cash", "GCash", "Card").contains(method))
+            throw new IllegalArgumentException("Select a valid payment method.");
 
         try (Connection c = conn()) {
             c.setAutoCommit(false);
             try {
+                requireActiveCashier(c, cashier);
                 Sale s = new Sale();
-                double subtotal = 0;
-                for (SaleItem ci : cart) {
-                    if (ci.qty <= 0) throw new IllegalArgumentException("Invalid quantity.");
+                java.math.BigDecimal subtotalDecimal = java.math.BigDecimal.ZERO.setScale(2);
+                Map<Integer, Integer> requestedQty = new java.util.TreeMap<>();
+                for (SaleItem item : cart) {
+                    if (item == null || item.qty <= 0)
+                        throw new IllegalArgumentException("Invalid item or quantity in cart.");
+                    requestedQty.merge(item.productId, item.qty, Math::addExact);
+                }
+                for (Map.Entry<Integer, Integer> requested : requestedQty.entrySet()) {
+                    int productId = requested.getKey();
+                    int quantity = requested.getValue();
                     try (PreparedStatement ps = c.prepareStatement(
                             "SELECT name, price, stock FROM products WHERE id = ? FOR UPDATE")) {
-                        ps.setInt(1, ci.productId);
+                        ps.setInt(1, productId);
                         try (ResultSet rs = ps.executeQuery()) {
                             if (!rs.next()) throw new IllegalArgumentException("A product in the cart no longer exists.");
                             String pn = rs.getString("name");
-                            if (rs.getInt("stock") < ci.qty)
+                            if (rs.getInt("stock") < quantity)
                                 throw new IllegalArgumentException("Not enough stock for " + pn + " (only " + rs.getInt("stock") + " left).");
-                            SaleItem line = new SaleItem(ci.productId, pn, rs.getDouble("price"), ci.qty);
+                            SaleItem line = new SaleItem(productId, pn, rs.getDouble("price"), quantity);
                             s.items.add(line);
-                            subtotal += line.lineTotal();
+                            subtotalDecimal = subtotalDecimal.add(Money.multiply(line.unitPrice, line.qty));
                         }
                     }
                 }
-                subtotal = round(subtotal);
-                double discAmt = round(subtotal * discountPct / 100.0);
-                double total = round(subtotal - discAmt);
-                if (payment + 0.001 < total)
+                double subtotal = subtotalDecimal.doubleValue();
+                java.math.BigDecimal discountDecimal = Money.percent(subtotalDecimal, discountPct);
+                double discAmt = discountDecimal.doubleValue();
+                java.math.BigDecimal totalDecimal = subtotalDecimal.subtract(discountDecimal)
+                        .setScale(2, java.math.RoundingMode.HALF_UP);
+                double total = totalDecimal.doubleValue();
+                if (totalDecimal.compareTo(new java.math.BigDecimal("99999999.99")) > 0)
+                    throw new IllegalArgumentException("Sale total exceeds the database-supported amount.");
+                java.math.BigDecimal paymentDecimal = Money.decimal(payment);
+                if (paymentDecimal.compareTo(totalDecimal) < 0)
                     throw new IllegalArgumentException(String.format("Payment (%.2f) is less than the total (%.2f).", payment, total));
 
                 for (SaleItem line : s.items) {
@@ -350,24 +473,25 @@ public final class DataStore {
                 s.discountPct = discountPct;
                 s.discountAmt = discAmt;
                 s.total = total;
-                s.payment = round(payment);
-                s.change = round(payment - total);
+                s.payment = paymentDecimal.doubleValue();
+                s.change = paymentDecimal.subtract(totalDecimal).setScale(2, java.math.RoundingMode.HALF_UP).doubleValue();
 
                 try (PreparedStatement ps = c.prepareStatement(
-                        "INSERT INTO sales (sale_time, cashier, customer, method, subtotal, discount_label, discount_pct,"
-                                + " discount_amt, total, payment, change_amt) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO sales (sale_time, cashier, cashier_id, customer, method, subtotal, discount_label, discount_pct,"
+                                + " discount_amt, total, payment, change_amt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         Statement.RETURN_GENERATED_KEYS)) {
                     ps.setTimestamp(1, Timestamp.valueOf(s.time));
                     ps.setString(2, s.cashier);
-                    ps.setString(3, s.customer);
-                    ps.setString(4, s.method);
-                    ps.setDouble(5, s.subtotal);
-                    ps.setString(6, s.discountLabel);
-                    ps.setDouble(7, s.discountPct);
-                    ps.setDouble(8, s.discountAmt);
-                    ps.setDouble(9, s.total);
-                    ps.setDouble(10, s.payment);
-                    ps.setDouble(11, s.change);
+                    ps.setInt(3, cashier.id);
+                    ps.setString(4, s.customer);
+                    ps.setString(5, s.method);
+                    ps.setDouble(6, s.subtotal);
+                    ps.setString(7, s.discountLabel);
+                    ps.setDouble(8, s.discountPct);
+                    ps.setDouble(9, s.discountAmt);
+                    ps.setDouble(10, s.total);
+                    ps.setDouble(11, s.payment);
+                    ps.setDouble(12, s.change);
                     ps.executeUpdate();
                     try (ResultSet keys = ps.getGeneratedKeys()) {
                         keys.next();
@@ -410,6 +534,7 @@ public final class DataStore {
                         s.id = rs.getInt("id");
                         s.time = rs.getTimestamp("sale_time").toLocalDateTime();
                         s.cashier = rs.getString("cashier");
+                        s.cashierId = rs.getInt("cashier_id");
                         s.customer = rs.getString("customer");
                         s.method = rs.getString("method");
                         s.subtotal = rs.getDouble("subtotal");
@@ -444,15 +569,21 @@ public final class DataStore {
     }
 
     private static double round(double v) {
-        return Math.round(v * 100.0) / 100.0;
+        return Money.round(v);
+    }
+
+    private void insertSeedUser(String username, String fullName, String role, String password) {
+        String salt = newSalt();
+        update("INSERT INTO users (username, full_name, role, salt, hash, active) VALUES (?,?,?,?,?,1)",
+                username, fullName, role, salt, hash(salt, password));
     }
 
     // ------------------------------------------------------------------ seed data
 
     private void seedIfEmpty() {
         if (users().isEmpty()) {
-            addUser("admin", "Store Administrator", User.ADMIN, "admin123");
-            addUser("cashier", "Front Cashier", User.CASHIER, "cashier123");
+            insertSeedUser("admin", "Store Administrator", User.ADMIN, "admin123");
+            insertSeedUser("cashier", "Front Cashier", User.CASHIER, "cashier123");
         }
         if (products().isEmpty()) {
             Object[][] seed = {
@@ -472,8 +603,9 @@ public final class DataStore {
                     {"4800014", "Toothpaste 50g", "Personal Care", 58.0, 35},
                     {"4800015", "Tissue Roll", "Household", 18.0, 0},
             };
-            for (Object[] s : seed)
-                addProduct((String) s[0], (String) s[1], (String) s[2], (Double) s[3], (Integer) s[4]);
+            for (Object[] item : seed)
+                update("INSERT INTO products (code, name, category, price, stock) VALUES (?,?,?,?,?)",
+                        item[0], item[1], item[2], item[3], item[4]);
         }
     }
 }

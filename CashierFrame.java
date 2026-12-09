@@ -390,7 +390,7 @@ public class CashierFrame extends JFrame {
                     JOptionPane.PLAIN_MESSAGE);
             try {
                 double v = Double.parseDouble(in == null ? "" : in.trim());
-                if (v < 0 || v > 100) throw new NumberFormatException();
+                if (!Double.isFinite(v) || v < 0 || v > 100) throw new NumberFormatException();
                 discPct = v;
                 discLabel = "Custom " + trim(v) + "%";
             } catch (NumberFormatException ex) {
@@ -409,17 +409,20 @@ public class CashierFrame extends JFrame {
     }
 
     private double subtotal() {
-        double s = 0;
-        for (SaleItem i : cart) s += i.lineTotal();
-        return Math.round(s * 100.0) / 100.0;
+        java.math.BigDecimal total = java.math.BigDecimal.ZERO.setScale(2);
+        for (SaleItem item : cart)
+            total = total.add(Money.multiply(item.unitPrice, item.qty));
+        return total.doubleValue();
     }
 
     private double discountAmount() {
-        return Math.round(subtotal() * discPct) / 100.0;
+        return Money.percent(java.math.BigDecimal.valueOf(subtotal()), discPct).doubleValue();
     }
 
     private double currentTotal() {
-        return Math.round((subtotal() - discountAmount()) * 100.0) / 100.0;
+        return java.math.BigDecimal.valueOf(subtotal())
+                .subtract(java.math.BigDecimal.valueOf(discountAmount()))
+                .setScale(2, java.math.RoundingMode.HALF_UP).doubleValue();
     }
 
     private boolean isCash() {
@@ -439,7 +442,7 @@ public class CashierFrame extends JFrame {
     private void updateChange() {
         double pay = parsePayment();
         double change = pay - currentTotal();
-        if (Double.isNaN(pay) || change < 0 || cart.isEmpty()) {
+        if (!Double.isFinite(pay) || change < 0 || cart.isEmpty()) {
             lblChange.setText("₱0.00");
             lblChange.setForeground(Theme.MUTED);
         } else {
@@ -459,7 +462,7 @@ public class CashierFrame extends JFrame {
     private void doCheckout() {
         if (cart.isEmpty()) return;
         double pay = isCash() ? parsePayment() : currentTotal();
-        if (Double.isNaN(pay)) {
+        if (!Double.isFinite(pay) || pay < 0) {
             toast("Enter the amount received.");
             payField.requestFocusInWindow();
             return;
@@ -507,7 +510,7 @@ public class CashierFrame extends JFrame {
         LocalDate today = LocalDate.now();
         myToday = new ArrayList<>();
         for (Sale s : store.salesBetween(today.atStartOfDay(), today.plusDays(1).atStartOfDay()))
-            if (s.cashier.equals(user.fullName)) myToday.add(s);
+            if (s.cashierId == user.id) myToday.add(s);
         txModel.setRowCount(0);
         double total = 0;
         for (Sale s : myToday) {

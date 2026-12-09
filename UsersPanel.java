@@ -82,7 +82,7 @@ class UsersPanel extends JPanel implements Refreshable {
             if (JOptionPane.showConfirmDialog(this, p, "New Account", JOptionPane.OK_CANCEL_OPTION,
                     JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
             try {
-                store.addUser(username.getText(), full.getText(),
+                store.addUser(me, username.getText(), full.getText(),
                         role.getSelectedIndex() == 0 ? User.CASHIER : User.ADMIN, new String(pw.getPassword()));
                 refresh();
                 return;
@@ -102,7 +102,7 @@ class UsersPanel extends JPanel implements Refreshable {
         if (JOptionPane.showConfirmDialog(this, p, "Reset Password", JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
         try {
-            store.resetPassword(u.id, new String(pw.getPassword()));
+            store.resetPassword(me, u.id, new String(pw.getPassword()));
             JOptionPane.showMessageDialog(this, "Password updated.", "Users", JOptionPane.INFORMATION_MESSAGE);
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(this, ex.getMessage(), "Users", JOptionPane.WARNING_MESSAGE);
@@ -117,7 +117,7 @@ class UsersPanel extends JPanel implements Refreshable {
             return;
         }
         try {
-            store.setActive(u.id, !u.active);
+            store.setActive(me, u.id, !u.active);
             refresh();
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(this, ex.getMessage(), "Users", JOptionPane.WARNING_MESSAGE);
@@ -134,7 +134,7 @@ class UsersPanel extends JPanel implements Refreshable {
         if (JOptionPane.showConfirmDialog(this, "Delete account \"" + u.username + "\"?", "Delete account",
                 JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
         try {
-            store.deleteUser(u.id);
+            store.deleteUser(me, u.id);
             refresh();
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(this, ex.getMessage(), "Users", JOptionPane.WARNING_MESSAGE);

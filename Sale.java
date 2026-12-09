@@ -8,6 +8,7 @@ public class Sale {
     public int id;
     public LocalDateTime time;
     public String cashier;
+    public int cashierId;
     public String customer = "";
     public String method = "Cash";
     public List<SaleItem> items = new ArrayList<>();

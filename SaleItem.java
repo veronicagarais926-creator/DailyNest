@@ -16,6 +16,6 @@ public class SaleItem {
     }
 
     public double lineTotal() {
-        return Math.round(unitPrice * qty * 100.0) / 100.0;
+        return Money.multiply(unitPrice, qty).doubleValue();
     }
 }

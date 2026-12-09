@@ -21,7 +21,7 @@ public class AdminFrame extends JFrame {
         setDefaultCloseOperation(EXIT_ON_CLOSE);
 
         register("Dashboard", new DashboardPanel(store));
-        register("Products & Inventory", new ProductsPanel(store));
+        register("Products & Inventory", new ProductsPanel(store, user));
         register("Reports", new ReportsPanel(store, this));
         register("Users", new UsersPanel(store, user));
 

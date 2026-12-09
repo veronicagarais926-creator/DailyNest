@@ -14,15 +14,17 @@ import java.util.TreeSet;
 /** Product management (add / edit / delete / restock) and inventory status. */
 class ProductsPanel extends JPanel implements Refreshable {
     private final DataStore store;
+    private final User admin;
     private final DefaultTableModel model = Theme.model("Code", "Product", "Category", "Price", "Stock", "Status");
     private final JTable table = Theme.table(model, 3, 4);
     private final JTextField search = Theme.style(new JTextField());
     private final JLabel count = Theme.label(" ", Theme.SMALL, Theme.MUTED);
     private List<Product> shown = new ArrayList<>();
 
-    ProductsPanel(DataStore store) {
+    ProductsPanel(DataStore store, User admin) {
         super(new BorderLayout(0, 14));
         this.store = store;
+        this.admin = admin;
         setOpaque(false);
 
         JButton add = Theme.button("+ Add Product", Theme.PRIMARY);
@@ -115,7 +117,7 @@ class ProductsPanel extends JPanel implements Refreshable {
                 "Restock", JOptionPane.PLAIN_MESSAGE);
         if (in == null) return;
         try {
-            store.restock(p.id, Integer.parseInt(in.trim()));
+            store.restock(admin, p.id, Integer.parseInt(in.trim()));
             refresh();
         } catch (NumberFormatException ex) {
             error("Enter a whole number.");
@@ -129,7 +131,7 @@ class ProductsPanel extends JPanel implements Refreshable {
         if (p == null) return;
         if (JOptionPane.showConfirmDialog(this, "Delete \"" + p.name + "\"? Past sales keep their records.",
                 "Delete product", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION) {
-            store.deleteProduct(p.id);
+            store.deleteProduct(admin, p.id);
             refresh();
         }
     }
@@ -165,8 +167,8 @@ class ProductsPanel extends JPanel implements Refreshable {
                 double pr = Double.parseDouble(price.getText().trim());
                 int st = Integer.parseInt(stock.getText().trim());
                 String c = String.valueOf(cat.getSelectedItem());
-                if (existing == null) store.addProduct(code.getText(), name.getText(), c, pr, st);
-                else store.updateProduct(existing.id, code.getText(), name.getText(), c, pr, st);
+                if (existing == null) store.addProduct(admin, code.getText(), name.getText(), c, pr, st);
+                else store.updateProduct(admin, existing.id, code.getText(), name.getText(), c, pr, st);
                 refresh();
                 return;
             } catch (NumberFormatException ex) {
