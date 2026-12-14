@@ -165,8 +165,11 @@ public class CashierFrame extends JFrame {
         c.add(bottom, BorderLayout.SOUTH);
 
         search.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
             public void insertUpdate(DocumentEvent e) { refreshCatalog(); }
+            @Override
             public void removeUpdate(DocumentEvent e) { refreshCatalog(); }
+            @Override
             public void changedUpdate(DocumentEvent e) { refreshCatalog(); }
         });
         search.addActionListener(e -> addFromSearch());
@@ -254,8 +257,11 @@ public class CashierFrame extends JFrame {
         discountBox.addActionListener(e -> onDiscountChanged());
         methodBox.addActionListener(e -> recalc());
         payField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
             public void insertUpdate(DocumentEvent e) { updateChange(); }
+            @Override
             public void removeUpdate(DocumentEvent e) { updateChange(); }
+            @Override
             public void changedUpdate(DocumentEvent e) { updateChange(); }
         });
         return c;
@@ -270,7 +276,7 @@ public class CashierFrame extends JFrame {
         g.gridx = 1;
         g.weightx = 1;
         p.add(comp, g);
-        if (comp instanceof JLabel) ((JLabel) comp).setHorizontalAlignment(SwingConstants.RIGHT);
+        if (comp instanceof JLabel componentLabel) componentLabel.setHorizontalAlignment(SwingConstants.RIGHT);
     }
 
     // ------------------------------------------------------------------ catalog logic

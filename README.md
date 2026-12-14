@@ -4,12 +4,12 @@ Java Swing POS with a MySQL database and separate **Administrator** and **Cashie
 
 ## Setup
 
-The ZIP uses a flat source layout: Java files are in the project root and declare `package dailynest;`. Do not move individual files unless you also update the build scripts.
+Java source files are in `src/dailynest/`; the build scripts are in `lib/`.
 
 1. Install JDK 17+ and MySQL 8 (or MariaDB) and start the server.
 2. Download **MySQL Connector/J** from the official MySQL website and copy `mysql-connector-j-x.y.z.jar` into the `lib/` folder.
-3. Edit `db.properties` with your MySQL user and password.
-4. Run `build.bat` then `run.bat` (Windows), or `./build.sh` then `./run.sh` (macOS/Linux).
+3. Edit `lib/db.properties` with your MySQL user and password.
+4. Run `lib\build.bat` then `lib\run.bat` (Windows), or `./lib/build.sh` then `./lib/run.sh` (macOS/Linux).
 
 The database `dailynest`, its tables, and starter data are created automatically on first run (`schema.sql` is provided for reference).
 
